@@ -3,28 +3,43 @@ use std::{alloc::Layout, cell::Cell, ptr::{self, NonNull}};
 use crate::utils::alignment_utils::align;
 
 struct BumpArena {
-    buf: Box<[u8]>,
+    buf: NonNull<u8>,
+    capacity: usize,
+    max_align: usize,
     offset: Cell<usize>
 }
 
 impl BumpArena {
-    pub fn with_capacity(capacity: usize) -> Option<Self> {
-        let mut buf = Vec::new();
-        buf.try_reserve_exact(capacity).ok()?;
-        buf.resize(capacity, 0);
+    pub fn with_capacity(capacity: usize, max_align: usize) -> Option<Self> {
+        if !max_align.is_power_of_two() {
+            return None;
+        }
+
+        let allocation_layout = Layout::from_size_align(capacity.max(1), max_align).ok()?;
+        
+        // SAFETY: allocation_layout is valid and non-zero
+        let raw = unsafe { std::alloc::alloc(allocation_layout) };
+        
+        let buf = NonNull::new(raw)?;
 
         Some(Self {
-            buf: buf.into_boxed_slice(),
+            buf,
+            capacity,
+            max_align,
             offset: Cell::new(0)
         })
     }
 
     pub fn alloc_raw(&self, layout: Layout) -> Option<NonNull<u8>> {
+        if layout.align() > self.max_align {
+            return None;
+        }
+
         let current = self.offset.get();
         let aligned = align(current, layout.align())?;
         let next = aligned.checked_add(layout.size())?;
 
-        if next > self.buf.len() {
+        if next > self.capacity {
             return None;
         }
         
@@ -53,7 +68,7 @@ impl BumpArena {
         }
     }
 
-    pub fn reset(&self) {
+    pub fn reset(&mut self) {
         self.offset.set(0)
     }
 
@@ -62,7 +77,14 @@ impl BumpArena {
     }
 
     pub fn capacity(&self) -> usize {
-        self.buf.len()
+        self.capacity
+    }
+}
+
+impl Drop for BumpArena {
+    fn drop(&mut self) {
+        let layout = Layout::from_size_align(self.capacity.max(1), self.max_align).unwrap();
+        unsafe { std::alloc::dealloc(self.buf.as_ptr(), layout) }
     }
 }
 
@@ -75,21 +97,27 @@ mod tests {
 
         #[test]
         fn initializes_with_non_zero_capacity() {
-            let arena = BumpArena::with_capacity(8).unwrap();
+            let arena = BumpArena::with_capacity(8, 8).unwrap();
             assert_eq!(arena.capacity(), 8);
             assert_eq!(arena.used(), 0);
         }
 
         #[test]
         fn initializes_with_zero_capacity() {
-            let arena = BumpArena::with_capacity(0).unwrap();
+            let arena = BumpArena::with_capacity(0, 4).unwrap();
             assert_eq!(arena.capacity(), 0);
             assert_eq!(arena.used(), 0);
         }
 
         #[test]
-        fn initializes_with_too_much_capacity() {
-            let arena = BumpArena::with_capacity(usize::MAX);
+        fn none_initialized_with_too_much_capacity() {
+            let arena = BumpArena::with_capacity(usize::MAX, 8);
+            assert!(arena.is_none());
+        }
+
+        #[test]
+        fn none_initialized_with_non_power_of_two_alignment() {
+            let arena = BumpArena::with_capacity(8, 3);
             assert!(arena.is_none());
         }
     }
@@ -99,7 +127,7 @@ mod tests {
 
         #[test]
         fn alloc_raw_returns_ptr() {
-            let arena = BumpArena::with_capacity(16).unwrap();
+            let arena = BumpArena::with_capacity(16, 8).unwrap();
 
             let layout = Layout::new::<i8>();
             let ptr = arena.alloc_raw(layout).unwrap();
@@ -115,7 +143,7 @@ mod tests {
 
         #[test]
         fn alloc_raw_multi_byte_returns_ptr() {
-            let arena = BumpArena::with_capacity(64).unwrap();
+            let arena = BumpArena::with_capacity(64, 32).unwrap();
 
             let layout = Layout::new::<i32>();
             let ptr = arena.alloc_raw(layout).unwrap();
@@ -133,7 +161,7 @@ mod tests {
 
         #[test]
         fn alloc_raw_allocates_different_types() {
-            let arena = BumpArena::with_capacity(64).unwrap();
+            let arena = BumpArena::with_capacity(64, 32).unwrap();
 
             let layout_i16 = Layout::new::<i16>();
             let ptr_i16 = arena.alloc_raw(layout_i16).unwrap();
@@ -169,13 +197,70 @@ mod tests {
         }
 
         #[test]
-        fn alloc_raw_fails_when_too_lage() {
-            let arena = BumpArena::with_capacity(4).unwrap();
+        fn alloc_raw_allocates_zero_bytes() {
+            let arena = BumpArena::with_capacity(0, 4).unwrap();
+
+            let layout = Layout::from_size_align(0, 1).unwrap();
+            let ptr = arena.alloc_raw(layout).unwrap();
+
+            assert_eq!((ptr.as_ptr() as usize) % layout.align(), 0);
+            assert_eq!(arena.used(), 0);
+        }
+
+        #[test]
+        fn alloc_raw_allocates_after_failing() {
+            let arena = BumpArena::with_capacity(4, 8).unwrap();
+
+            let layout = Layout::new::<i64>();
+            let ptr = arena.alloc_raw(layout);
+
+            assert!(ptr.is_none());
+
+            let layout = Layout::new::<i32>();
+            let ptr = arena.alloc_raw(layout).unwrap();
+            let typed_ptr = ptr.as_ptr().cast::<i32>();
+
+            unsafe {
+                typed_ptr.write(4);
+                assert_eq!(typed_ptr.read(), 4);
+            }
+
+            assert_eq!(arena.used(), 4)
+        }
+
+        #[test]
+        fn alloc_raw_fails_when_too_large() {
+            let arena = BumpArena::with_capacity(4, 64).unwrap();
 
             let layout = Layout::new::<i64>();
             let ptr = arena.alloc_raw(layout);
 
             assert!(ptr.is_none())
+        }
+
+        #[test]
+        fn alloc_raw_fails_when_alignment_greater_than_max() {
+            let arena = BumpArena::with_capacity(64, 16).unwrap();
+
+            let layout = Layout::from_size_align(32, 32).unwrap();
+            let ptr = arena.alloc_raw(layout);
+
+            assert!(ptr.is_none())
+        }
+
+        #[test]
+        fn alloc_raw_fails_when_padding_overflows() {
+            let arena = BumpArena::with_capacity(32, 16).unwrap();
+
+            let layout = Layout::from_size_align(1, 1).unwrap();
+            let ptr = arena.alloc_raw(layout);
+
+            assert!(ptr.is_some());
+
+            let layout = Layout::from_size_align(31, 16).unwrap();
+            let ptr = arena.alloc_raw(layout);
+
+            assert!(ptr.is_none());
         }
     }
 }
