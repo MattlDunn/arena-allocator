@@ -200,11 +200,23 @@ mod tests {
         fn alloc_raw_allocates_zero_bytes() {
             let arena = BumpArena::with_capacity(0, 4).unwrap();
 
-            let layout = Layout::from_size_align(0, 1).unwrap();
+            let layout = Layout::from_size_align(0, 4).unwrap();
             let ptr = arena.alloc_raw(layout).unwrap();
 
             assert_eq!((ptr.as_ptr() as usize) % layout.align(), 0);
             assert_eq!(arena.used(), 0);
+        }
+
+        #[test]
+        fn alloc_raw_with_max_alignment() {
+            let max_align = 32;
+            let arena = BumpArena::with_capacity(1, max_align).unwrap();
+            
+            let layout = Layout::from_size_align(1, max_align).unwrap();
+            let ptr = arena.alloc_raw(layout).unwrap();
+
+            assert_eq!((ptr.as_ptr() as usize) % layout.align(), 0);
+            assert_eq!(arena.used(), 1);
         }
 
         #[test]
@@ -256,11 +268,86 @@ mod tests {
             let ptr = arena.alloc_raw(layout);
 
             assert!(ptr.is_some());
+            assert_eq!(arena.used(), 1);
 
             let layout = Layout::from_size_align(31, 16).unwrap();
             let ptr = arena.alloc_raw(layout);
 
             assert!(ptr.is_none());
+            assert_eq!(arena.used(), 1);
+        }
+    }
+
+    mod alloc {
+        use super::*;
+
+        #[repr(align(8))]
+        struct AlignedZst;
+
+        #[repr(align(16))]
+        struct OverAligned {
+            _byte: u8,
+        }
+
+        #[test]
+        fn alloc_returns_initialized_mutable_value() {
+            let arena = BumpArena::with_capacity(8, 4).unwrap();
+
+            let value = arena.alloc(42_u32).unwrap();
+            assert_eq!(*value, 42);
+
+            *value = 7;
+            assert_eq!(*value, 7);
+            assert_eq!(arena.used(), std::mem::size_of::<u32>());
+        }
+
+        #[test]
+        fn alloc_keeps_multiple_values_disjoint() {
+            let arena = BumpArena::with_capacity(16, 8).unwrap();
+
+            let first = arena.alloc(5_u16).unwrap();
+            let second = arena.alloc(123_i32).unwrap();
+
+            assert_eq!(*first, 5);
+            assert_eq!(*second, 123);
+            assert_eq!((second as *mut i32 as usize) % std::mem::align_of::<i32>(), 0);
+            assert_eq!(arena.used(), 8);
+
+            *first = 9;
+            assert_eq!(*first, 9);
+            assert_eq!(*second, 123);
+        }
+
+        #[test]
+        fn alloc_fails_when_capacity_is_insufficient_without_consuming_space() {
+            let arena = BumpArena::with_capacity(4, 8).unwrap();
+
+            assert!(arena.alloc(1_i64).is_none());
+            assert_eq!(arena.used(), 0);
+
+            assert_eq!(*arena.alloc(7_i32).unwrap(), 7);
+            assert_eq!(arena.used(), 4);
+        }
+
+        #[test]
+        fn alloc_fails_when_type_alignment_exceeds_max_align() {
+            let arena = BumpArena::with_capacity(16, 8).unwrap();
+
+            assert!(arena.alloc(OverAligned { _byte: 1 }).is_none());
+            assert_eq!(arena.used(), 0);
+        }
+
+        #[test]
+        fn alloc_supports_aligned_zero_sized_types() {
+            let arena = BumpArena::with_capacity(0, 8).unwrap();
+
+            let value = arena.alloc(AlignedZst).unwrap();
+
+            assert_eq!(
+                (&*value as *const AlignedZst as usize) % std::mem::align_of::<AlignedZst>(),
+                0
+            );
+            assert_eq!(arena.used(), 0);
         }
     }
 }
