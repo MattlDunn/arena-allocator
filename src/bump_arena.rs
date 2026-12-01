@@ -350,4 +350,45 @@ mod tests {
             assert_eq!(arena.used(), 0);
         }
     }
+
+    mod reset {
+        use super::*;
+
+        #[test]
+        fn reset_clears_used_space_and_allows_reuse() {
+            let mut arena = BumpArena::with_capacity(8, 8).unwrap();
+
+            {
+                let first = arena.alloc(1_u8).unwrap();
+                let second = arena.alloc(2_u32).unwrap();
+                assert_eq!(*first, 1);
+                assert_eq!(*second, 2);
+                assert_eq!(arena.used(), 8);
+            }
+
+            arena.reset();
+
+            assert_eq!(arena.used(), 0);
+            assert_eq!(arena.capacity(), 8);
+            assert_eq!(*arena.alloc(3_u64).unwrap(), 3);
+            assert_eq!(arena.used(), 8);
+        }
+
+        #[test]
+        fn reset_recovers_space_after_arena_is_full() {
+            let mut arena = BumpArena::with_capacity(4, 4).unwrap();
+
+            {
+                let value = arena.alloc(42_u32).unwrap();
+                assert_eq!(*value, 42);
+                assert!(arena.alloc(1_u8).is_none());
+            }
+
+            arena.reset();
+
+            assert_eq!(arena.used(), 0);
+            assert_eq!(*arena.alloc(7_u32).unwrap(), 7);
+            assert_eq!(arena.used(), 4);
+        }
+    }
 }
