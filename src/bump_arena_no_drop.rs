@@ -2,14 +2,14 @@ use std::{alloc::Layout, cell::Cell, ptr::{self, NonNull}};
 
 use crate::utils::alignment_utils::align;
 
-struct BumpArena {
+pub struct BumpArenaNoDrop {
     buf: NonNull<u8>,
     capacity: usize,
     max_align: usize,
     offset: Cell<usize>
 }
 
-impl BumpArena {
+impl BumpArenaNoDrop {
     pub fn with_capacity(capacity: usize, max_align: usize) -> Option<Self> {
         if !max_align.is_power_of_two() {
             return None;
@@ -81,7 +81,7 @@ impl BumpArena {
     }
 }
 
-impl Drop for BumpArena {
+impl Drop for BumpArenaNoDrop {
     fn drop(&mut self) {
         let layout = Layout::from_size_align(self.capacity.max(1), self.max_align).unwrap();
         unsafe { std::alloc::dealloc(self.buf.as_ptr(), layout) }
@@ -97,27 +97,27 @@ mod tests {
 
         #[test]
         fn initializes_with_non_zero_capacity() {
-            let arena = BumpArena::with_capacity(8, 8).unwrap();
+            let arena = BumpArenaNoDrop::with_capacity(8, 8).unwrap();
             assert_eq!(arena.capacity(), 8);
             assert_eq!(arena.used(), 0);
         }
 
         #[test]
         fn initializes_with_zero_capacity() {
-            let arena = BumpArena::with_capacity(0, 4).unwrap();
+            let arena = BumpArenaNoDrop::with_capacity(0, 4).unwrap();
             assert_eq!(arena.capacity(), 0);
             assert_eq!(arena.used(), 0);
         }
 
         #[test]
         fn none_initialized_with_too_much_capacity() {
-            let arena = BumpArena::with_capacity(usize::MAX, 8);
+            let arena = BumpArenaNoDrop::with_capacity(usize::MAX, 8);
             assert!(arena.is_none());
         }
 
         #[test]
         fn none_initialized_with_non_power_of_two_alignment() {
-            let arena = BumpArena::with_capacity(8, 3);
+            let arena = BumpArenaNoDrop::with_capacity(8, 3);
             assert!(arena.is_none());
         }
     }
@@ -127,7 +127,7 @@ mod tests {
 
         #[test]
         fn alloc_raw_returns_ptr() {
-            let arena = BumpArena::with_capacity(16, 8).unwrap();
+            let arena = BumpArenaNoDrop::with_capacity(16, 8).unwrap();
 
             let layout = Layout::new::<i8>();
             let ptr = arena.alloc_raw(layout).unwrap();
@@ -143,7 +143,7 @@ mod tests {
 
         #[test]
         fn alloc_raw_multi_byte_returns_ptr() {
-            let arena = BumpArena::with_capacity(64, 32).unwrap();
+            let arena = BumpArenaNoDrop::with_capacity(64, 32).unwrap();
 
             let layout = Layout::new::<i32>();
             let ptr = arena.alloc_raw(layout).unwrap();
@@ -161,7 +161,7 @@ mod tests {
 
         #[test]
         fn alloc_raw_allocates_different_types() {
-            let arena = BumpArena::with_capacity(64, 32).unwrap();
+            let arena = BumpArenaNoDrop::with_capacity(64, 32).unwrap();
 
             let layout_i16 = Layout::new::<i16>();
             let ptr_i16 = arena.alloc_raw(layout_i16).unwrap();
@@ -198,7 +198,7 @@ mod tests {
 
         #[test]
         fn alloc_raw_allocates_zero_bytes() {
-            let arena = BumpArena::with_capacity(0, 4).unwrap();
+            let arena = BumpArenaNoDrop::with_capacity(0, 4).unwrap();
 
             let layout = Layout::from_size_align(0, 4).unwrap();
             let ptr = arena.alloc_raw(layout).unwrap();
@@ -210,7 +210,7 @@ mod tests {
         #[test]
         fn alloc_raw_with_max_alignment() {
             let max_align = 32;
-            let arena = BumpArena::with_capacity(1, max_align).unwrap();
+            let arena = BumpArenaNoDrop::with_capacity(1, max_align).unwrap();
             
             let layout = Layout::from_size_align(1, max_align).unwrap();
             let ptr = arena.alloc_raw(layout).unwrap();
@@ -221,7 +221,7 @@ mod tests {
 
         #[test]
         fn alloc_raw_allocates_after_failing() {
-            let arena = BumpArena::with_capacity(4, 8).unwrap();
+            let arena = BumpArenaNoDrop::with_capacity(4, 8).unwrap();
 
             let layout = Layout::new::<i64>();
             let ptr = arena.alloc_raw(layout);
@@ -242,7 +242,7 @@ mod tests {
 
         #[test]
         fn alloc_raw_fails_when_too_large() {
-            let arena = BumpArena::with_capacity(4, 64).unwrap();
+            let arena = BumpArenaNoDrop::with_capacity(4, 64).unwrap();
 
             let layout = Layout::new::<i64>();
             let ptr = arena.alloc_raw(layout);
@@ -252,7 +252,7 @@ mod tests {
 
         #[test]
         fn alloc_raw_fails_when_alignment_greater_than_max() {
-            let arena = BumpArena::with_capacity(64, 16).unwrap();
+            let arena = BumpArenaNoDrop::with_capacity(64, 16).unwrap();
 
             let layout = Layout::from_size_align(32, 32).unwrap();
             let ptr = arena.alloc_raw(layout);
@@ -262,7 +262,7 @@ mod tests {
 
         #[test]
         fn alloc_raw_fails_when_padding_overflows() {
-            let arena = BumpArena::with_capacity(32, 16).unwrap();
+            let arena = BumpArenaNoDrop::with_capacity(32, 16).unwrap();
 
             let layout = Layout::from_size_align(1, 1).unwrap();
             let ptr = arena.alloc_raw(layout);
@@ -291,7 +291,7 @@ mod tests {
 
         #[test]
         fn alloc_returns_initialized_mutable_value() {
-            let arena = BumpArena::with_capacity(8, 4).unwrap();
+            let arena = BumpArenaNoDrop::with_capacity(8, 4).unwrap();
 
             let value = arena.alloc(42_u32).unwrap();
             assert_eq!(*value, 42);
@@ -303,7 +303,7 @@ mod tests {
 
         #[test]
         fn alloc_keeps_multiple_values_disjoint() {
-            let arena = BumpArena::with_capacity(16, 8).unwrap();
+            let arena = BumpArenaNoDrop::with_capacity(16, 8).unwrap();
 
             let first = arena.alloc(5_u16).unwrap();
             let second = arena.alloc(123_i32).unwrap();
@@ -320,7 +320,7 @@ mod tests {
 
         #[test]
         fn alloc_fails_when_capacity_is_insufficient_without_consuming_space() {
-            let arena = BumpArena::with_capacity(4, 8).unwrap();
+            let arena = BumpArenaNoDrop::with_capacity(4, 8).unwrap();
 
             assert!(arena.alloc(1_i64).is_none());
             assert_eq!(arena.used(), 0);
@@ -331,7 +331,7 @@ mod tests {
 
         #[test]
         fn alloc_fails_when_type_alignment_exceeds_max_align() {
-            let arena = BumpArena::with_capacity(16, 8).unwrap();
+            let arena = BumpArenaNoDrop::with_capacity(16, 8).unwrap();
 
             assert!(arena.alloc(OverAligned { _byte: 1 }).is_none());
             assert_eq!(arena.used(), 0);
@@ -339,7 +339,7 @@ mod tests {
 
         #[test]
         fn alloc_supports_aligned_zero_sized_types() {
-            let arena = BumpArena::with_capacity(0, 8).unwrap();
+            let arena = BumpArenaNoDrop::with_capacity(0, 8).unwrap();
 
             let value = arena.alloc(AlignedZst).unwrap();
 
@@ -356,7 +356,7 @@ mod tests {
 
         #[test]
         fn reset_clears_used_space_and_allows_reuse() {
-            let mut arena = BumpArena::with_capacity(8, 8).unwrap();
+            let mut arena = BumpArenaNoDrop::with_capacity(8, 8).unwrap();
 
             {
                 let first = arena.alloc(1_u8).unwrap();
@@ -376,7 +376,7 @@ mod tests {
 
         #[test]
         fn reset_recovers_space_after_arena_is_full() {
-            let mut arena = BumpArena::with_capacity(4, 4).unwrap();
+            let mut arena = BumpArenaNoDrop::with_capacity(4, 4).unwrap();
 
             {
                 let value = arena.alloc(42_u32).unwrap();
